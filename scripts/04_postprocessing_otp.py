@@ -46,6 +46,25 @@ def block_parity_bisect(alice_bits: list[int], bob_bits: list[int], block_size: 
     return a_out, b_out
 
 
+def cascade_bisect_multipass(
+    alice_bits: list[int],
+    bob_bits: list[int],
+    block_sizes: tuple[int, ...] = (8, 12, 16, 20),
+    seed: int = 101,
+):
+    """Sửa lỗi đa vòng kiểu Cascade: hoán vị ngẫu nhiên giữa các vòng để tách cặp lỗi chẵn."""
+    rng = np.random.default_rng(seed)
+    a_curr = list(alice_bits)
+    b_curr = list(bob_bits)
+    for pass_idx, bsize in enumerate(block_sizes):
+        if pass_idx > 0:
+            perm = rng.permutation(len(a_curr))
+            a_curr = [a_curr[i] for i in perm]
+            b_curr = [b_curr[i] for i in perm]
+        a_curr, b_curr = block_parity_bisect(a_curr, b_curr, block_size=bsize)
+    return a_curr, b_curr
+
+
 def privacy_amplification_toeplitz(key_a: list[int], key_b: list[int], compression_ratio: float = 0.70, seed: int = 7):
     """Khuếch đại tính riêng tư bằng ma trận Toeplitz (Universal Hashing trên GF(2))."""
     rng = np.random.default_rng(seed)
@@ -82,33 +101,13 @@ def shannon_entropy_bits(bits: list[int]) -> float:
     return -sum(p * math.log2(p) for p in (p0, p1) if p > 0)
 
 
-def main():
-    QBER_THRESHOLD = 5.0
-    res = simulate_b92(num_bits=5000, f_eve=0.0, p_depol=0.015, seed=2026)
-
-    a_rem, b_rem, qber_est, k_sample = error_estimation(res["alice_key"], res["bob_key"])
-    print("=" * 64)
-    print("  LUỒNG B92 QKD END-TO-END + MÃ HÓA ONE-TIME PAD (N = 5000)")
-    print("=" * 64)
-    print(f"1. Khóa sau Sifting        : {res['sift_len']} bit (Sift Rate = {res['sift_rate']:.2f}%)")
-    print(f"2. Kiểm định QBER ({k_sample} bit): QBER_est = {qber_est:.2f}% (Ngưỡng < {QBER_THRESHOLD}%)")
-
-    if qber_est >= QBER_THRESHOLD:
-        print("=> CẢNH BÁO: QBER vượt ngưỡng an toàn! HỦY KHÓA.")
-        return
-
-    a_rec, b_rec = block_parity_bisect(a_rem, b_rem, block_size=8)
+def run_postprocessing_case(title: str, a_rec: list[int], b_rec: list[int], plaintext: str):
     rem_errors = sum(a != b for a, b in zip(a_rec, b_rec))
     qber_after_ec = (rem_errors / len(a_rec)) * 100.0
-    print(f"3. Sau sửa lỗi BISECT      : {len(a_rec)} bit (QBER còn lại = {qber_after_ec:.2f}%)")
 
     k_alice, k_bob = privacy_amplification_toeplitz(a_rec, b_rec, compression_ratio=0.70)
     match_pct = sum(a == b for a, b in zip(k_alice, k_bob)) / len(k_alice) * 100.0
-    print(f"4. Khóa bí mật cuối (PA)   : {len(k_alice)} bit (Trùng khớp = {match_pct:.2f}%)")
-    print(f"   Entropy nhị phân khóa   : {shannon_entropy_bits(k_alice):.4f} / 1.0000 bit")
 
-    # Ứng dụng mã hóa thông điệp OTP
-    plaintext = "BACH KHOA HA NOI - NHOM 04 B92"
     msg_bits = text_to_bits(plaintext)
     cipher_bits = otp_xor(msg_bits, k_alice)
     decrypted_bits = otp_xor(cipher_bits, k_bob)
@@ -118,11 +117,44 @@ def main():
         f"{int(''.join(str(b) for b in cipher_bits[i:i+8]), 2):02X}"
         for i in range(0, len(cipher_bits), 8)
     )
+
+    print(f"\n[{title}]")
+    print(f"3. Sau sửa lỗi             : {len(a_rec)} bit (Còn {rem_errors} lỗi, QBER = {qber_after_ec:.2f}%)")
+    print(f"4. Khóa bí mật cuối (PA)   : {len(k_alice)} bit (Trùng khớp = {match_pct:.2f}%)")
+    print(f"   Entropy nhị phân khóa   : {shannon_entropy_bits(k_alice):.4f} / 1.0000 bit")
     print("-" * 64)
     print(f"5. Bản rõ ({len(msg_bits)} bit)        : {plaintext}")
     print(f"6. Bản mã OTP (Hex)        : {cipher_hex[:35]}...")
     print(f"7. Bản giải mã tại Bob     : {decrypted_text}")
     print(f"=> TRẠNG THÁI              : {'THÀNH CÔNG 100%' if decrypted_text == plaintext else 'LỖI GIẢI MÃ'}")
+
+
+def main():
+    QBER_THRESHOLD = 5.0
+    plaintext = "BACH KHOA HA NOI - NHOM 04 B92"
+    res = simulate_b92(num_bits=5000, f_eve=0.0, p_depol=0.015, seed=2026)
+
+    a_rem, b_rem, qber_est, k_sample = error_estimation(res["alice_key"], res["bob_key"])
+    init_errors = sum(a != b for a, b in zip(a_rem, b_rem))
+
+    print("=" * 64)
+    print("  LUỒNG B92 QKD END-TO-END + MÃ HÓA ONE-TIME PAD (N = 5000)")
+    print("=" * 64)
+    print(f"1. Khóa sau Sifting        : {res['sift_len']} bit (Sift Rate = {res['sift_rate']:.2f}%)")
+    print(f"2. Kiểm định QBER ({k_sample} bit): QBER_est = {qber_est:.2f}% (Ngưỡng < {QBER_THRESHOLD}%)")
+    print(f"   Khóa giữ lại trước EC   : {len(a_rem)} bit (Số lỗi thực tế = {init_errors} bit)")
+
+    if qber_est >= QBER_THRESHOLD:
+        print("=> CẢNH BÁO: QBER vượt ngưỡng an toàn! HỦY KHÓA.")
+        return
+
+    # Kịch bản A: BISECT 1 vòng (không hoán vị)
+    a_rec_1, b_rec_1 = block_parity_bisect(a_rem, b_rem, block_size=8)
+    run_postprocessing_case("KỊCH BẢN A: BISECT 1 VÒNG (KHÔNG HOÁN VỊ)", a_rec_1, b_rec_1, plaintext)
+
+    # Kịch bản B: BISECT đa vòng kiểu Cascade (có hoán vị ngẫu nhiên)
+    a_rec_m, b_rec_m = cascade_bisect_multipass(a_rem, b_rem, block_sizes=(8, 12, 16, 20))
+    run_postprocessing_case("KỊCH BẢN B: BISECT ĐA VÒNG KIỂU CASCADE (4 VÒNG)", a_rec_m, b_rec_m, plaintext)
     print("=" * 64)
 
 
